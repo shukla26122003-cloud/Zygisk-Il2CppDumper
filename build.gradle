@@ -8,8 +8,10 @@ idea.module {
 
 buildscript {
     repositories {
-        mavenCentral()
         google()
+        mavenCentral()
+        // Fallback mirror of Maven Central (repo.maven.apache.org answered 429 Too Many Requests on GitHub runners)
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
     }
     dependencies {
         classpath 'com.android.tools.build:gradle:7.4.2'
@@ -18,8 +20,10 @@ buildscript {
 
 allprojects {
     repositories {
-        mavenCentral()
         google()
+        mavenCentral()
+        // Fallback mirror of Maven Central (repo.maven.apache.org answered 429 Too Many Requests on GitHub runners)
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
     }
 }
 

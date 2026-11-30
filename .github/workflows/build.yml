@@ -20,7 +20,13 @@ jobs:
         chmod +x ./gradlew
         sed -i 's/moduleDescription = "/moduleDescription = "(${{ github.event.inputs.package_name }}) /g' module.gradle
         sed -i "s/com.game.packagename/${{ github.event.inputs.package_name }}/g" module/src/main/cpp/game.h
-        ./gradlew :module:assembleRelease
+        # Maven Central can answer 429 Too Many Requests on shared runners: retry the build up to 3 times.
+        for i in 1 2 3; do
+          ./gradlew :module:assembleRelease && exit 0
+          echo "Gradle build failed (attempt $i), retrying in 60 s"
+          sleep 60
+        done
+        exit 1
     - uses: actions/upload-artifact@v4
       with:
         name: zygisk-il2cppdumper
