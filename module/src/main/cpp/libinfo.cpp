@@ -130,4 +130,22 @@ ScanResult scan(const std::vector<Range> &ranges, uintptr_t bias, const std::uno
     return r;
 }
 
+size_t keep_main_region(std::vector<std::pair<uint64_t, uint32_t>> &hits, uint64_t gap) {
+    if (hits.empty()) return 0;
+    size_t best_start = 0, best_len = 0, start = 0;
+    for (size_t i = 1; i <= hits.size(); i++) {
+        if (i == hits.size() || hits[i].first - hits[i - 1].first > gap) {
+            if (i - start > best_len) {
+                best_start = start;
+                best_len = i - start;
+            }
+            start = i;
+        }
+    }
+    size_t dropped = hits.size() - best_len;
+    std::vector<std::pair<uint64_t, uint32_t>> kept(hits.begin() + (long) best_start, hits.begin() + (long) (best_start + best_len));
+    hits.swap(kept);
+    return dropped;
+}
+
 }  // namespace li

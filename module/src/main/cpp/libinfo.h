@@ -48,6 +48,12 @@ struct ScanResult {
 ScanResult scan(const std::vector<Range> &ranges, uintptr_t bias,
                 const std::unordered_map<uintptr_t, uint32_t> &classes);
 
+// Metadata-usage slots sit together in one region of the library's data. Pointers to classes elsewhere (the
+// il2cpp_defaults table, other runtime caches) are not TypeInfo slots. Hits are split where neighbours are more
+// than gap bytes apart and only the group with the most hits is kept. hits must be in address order.
+// Returns how many hits were dropped.
+size_t keep_main_region(std::vector<std::pair<uint64_t, uint32_t>> &hits, uint64_t gap = 0x10000);
+
 }  // namespace li
 
 #endif

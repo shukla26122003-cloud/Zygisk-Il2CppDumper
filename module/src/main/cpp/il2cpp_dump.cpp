@@ -4,6 +4,7 @@
 
 #include "il2cpp_dump.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
@@ -75,6 +76,20 @@ static std::string cstr(const char *s) { return s ? s : ""; }
 static std::string class_name_of(const Il2CppType *t) {
     auto *k = il2cpp_class_from_type(t);
     return k ? cstr(il2cpp_class_get_name(k)) : "?";
+}
+
+// "Namespace.Outer.Inner" for TypeInfo names (the same naming Il2CppInspector uses for nested types).
+static std::string dotnet_name(Il2CppClass *klass) {
+    std::string name = cstr(il2cpp_class_get_name(klass));
+    Il2CppClass *outer = il2cpp_class_get_declaring_type ? il2cpp_class_get_declaring_type(klass) : nullptr;
+    Il2CppClass *top = klass;
+    for (int depth = 0; outer && depth < 16; depth++) {
+        name = cstr(il2cpp_class_get_name(outer)) + "." + name;
+        top = outer;
+        outer = il2cpp_class_get_declaring_type(outer);
+    }
+    std::string ns = cstr(il2cpp_class_get_namespace(top));
+    return ns.empty() ? name : ns + "." + name;
 }
 
 static void collect_methods(Il2CppClass *klass, const li::LibInfo &lib, dw::Class &c) {
@@ -309,7 +324,7 @@ bool il2cpp_dump(const std::string &dir, const DumpOptions &opt, std::string &in
                 if (sw)
                     for (const auto &m : c.methods) sw->method(c, m);
                 class_index.emplace((uintptr_t) klass, (uint32_t) class_names.size());
-                class_names.push_back(dw::type_name(c));
+                class_names.push_back(dotnet_name(klass));
                 classes++;
                 methods += c.methods.size();
                 fields += c.fields.size();
@@ -319,11 +334,13 @@ bool il2cpp_dump(const std::string &dir, const DumpOptions &opt, std::string &in
 
     // TypeInfo slots: words in the library's writable segments that hold an Il2CppClass* of a type definition.
     // Only slots the game has already used hold the pointer; the others still hold an encoded index.
-    uint64_t ti_hits = 0, ti_classes = 0, ti_multi = 0, words = 0;
+    uint64_t ti_hits = 0, ti_classes = 0, ti_multi = 0, words = 0, ti_dropped = 0;
     if (sw && opt.typeinfo && lib.found) {
         auto ranges = li::writable_ranges(lib);
         auto res = li::scan(ranges, lib.bias, class_index);
         words = res.words;
+        std::sort(res.hits.begin(), res.hits.end());
+        ti_dropped = li::keep_main_region(res.hits);   // il2cpp_defaults and other caches are not slots
         std::vector<uint32_t> per_class(class_names.size(), 0);
         for (const auto &h : res.hits) per_class[h.second]++;
         sw->begin_typeinfo();
@@ -341,9 +358,10 @@ bool il2cpp_dump(const std::string &dir, const DumpOptions &opt, std::string &in
              "lib            %s\nbuild-id       %s\nbase           0x%" PRIx64 "\nimages         %zu\nclasses        %" PRIu64
              "\nfields         %" PRIu64 "\nmethods        %" PRIu64 "\nscript methods %" PRIu64
              "\ntypeinfo       %" PRIu64 " slots for %" PRIu64 " classes (%" PRIu64
-             " classes in more than one slot), %" PRIu64 " words scanned\nseconds        %.1f\n",
+             " classes in more than one slot), %" PRIu64 " words scanned, %" PRIu64
+             " class pointers outside the slot region left out\nseconds        %.1f\n",
              lib.path.c_str(), lib.build_id.empty() ? "none" : lib.build_id.c_str(), il2cpp_base, images.size(), classes,
-             fields, methods, sw ? sw->methods() : 0, ti_hits, ti_classes, ti_multi, words, secs);
+             fields, methods, sw ? sw->methods() : 0, ti_hits, ti_classes, ti_multi, words, ti_dropped, secs);
     info = b;
     if (sw) {
         std::string extra = "\"Generator\": \"zygisk-il2cppdumper-menu\",\n  \"BuildId\": \"" + lib.build_id + "\"";

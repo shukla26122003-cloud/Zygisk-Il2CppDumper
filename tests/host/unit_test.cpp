@@ -74,6 +74,28 @@ int main() {
     CHECK(fsu::remove_tree(t) && !fsu::exists(t), "remove_tree");
     CHECK(fsu::timestamp().size() == 15, "timestamp format");
     CHECK(dw::json_escape(std::string("a\"b\\c\n\x01")) == "a\\\"b\\\\c\\n\\u0001", "json escape");
+    // region filter on real hits from a device dump: the 2820 slots Il2CppInspector also lists stay,
+    // the 91 pointers of il2cpp_defaults (3.5 MB away) go
+    {
+        FILE *fx = fopen("fixtures/typeinfo_hits_maxindia_2.133.1.txt", "r");
+        CHECK(fx != nullptr, "fixture present");
+        std::vector<std::pair<uint64_t, uint32_t>> hits;
+        char ln[128];
+        size_t confirmed = 0;
+        while (fx && fgets(ln, sizeof ln, fx)) {
+            if (ln[0] == '#') continue;
+            unsigned long long a; unsigned ok;
+            if (sscanf(ln, "%llx %u", &a, &ok) == 2) { hits.emplace_back(a, ok); if (ok) confirmed++; }
+        }
+        if (fx) fclose(fx);
+        size_t dropped = li::keep_main_region(hits);
+        size_t kept_ok = 0;
+        for (auto &h : hits) if (h.second == 1) kept_ok++;
+        CHECK(hits.size() + dropped == 2911 && dropped == 91, "91 il2cpp_defaults pointers dropped");
+        CHECK(kept_ok == hits.size() && kept_ok == confirmed, "every kept hit is a real slot, none lost");
+        std::vector<std::pair<uint64_t, uint32_t>> none;
+        CHECK(li::keep_main_region(none) == 0, "empty input");
+    }
     printf("%d passed, %d failed\n", passes, fails);
     return fails != 0;
 }

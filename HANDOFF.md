@@ -19,3 +19,11 @@ NOT verified (needs a phone):
 
 Next verifiable step: flash, open FF MAX to the lobby, press Dump now, then in APP-MAKE run Capture with the new
 dump.cs + script.json and the current offsets: expect 76 OK incl. GameFacade (TypeInfo 0xAD68E18).
+
+## Update 19:xx — first device dump (dump_2.cs / script_2.json, FF MAX 2.133.1)
+- Module ran on the phone. dump_2.cs == dump_1.cs except VA (load address); build-id 9c0cfe306f427e2068a0ca80e0ecf11375106e3c.
+- TypeInfo scan: 2911 hits. GameFacade = 0xAD68E18 (matches the user's offsets file, found by the scan this time).
+  2820 hits are exactly Il2CppInspector slots (713 of them differ only in naming: nested, generic definition, C# alias).
+  91 hits were il2cpp_defaults (0xb0ff518..) -> wrong for 13 corlib types. Fixed: keep_main_region() (largest group,
+  64 KB gap), tested on the real hits (fixture). Nested TypeInfo names now Namespace.Outer.Inner.
+- OffsetUpdater on dump_2 + script_2 alone: 76 OK + 7 MANUAL; match vs old baseline: 76 EXACT, 0 changed.
