@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Il2CppDumper</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#262b35; --text:#e7e9ee; --dim:#9aa3b2; --acc:#4f8cff; --ok:#38c172; --bad:#ef5350; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui, sans-serif; padding:14px 14px 40px; }
+  h1 { font-size:20px; margin:4px 0 14px; }
+  h2 { font-size:15px; margin:0 0 10px; color:var(--dim); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:14px; }
+  .row { display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid var(--line); }
+  .row:last-child { border-bottom:none; }
+  .grow { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .small { font-size:12px; color:var(--dim); }
+  button { background:var(--acc); color:#fff; border:none; border-radius:8px; padding:8px 12px; font-size:14px; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--text); }
+  button:disabled { opacity:.5; }
+  input[type=text], input[type=number] { background:#0c0e12; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; width:100%; font-size:14px; }
+  input[type=checkbox] { width:20px; height:20px; }
+  pre { background:#0c0e12; border:1px solid var(--line); border-radius:8px; padding:10px; white-space:pre-wrap; font-size:12px; margin:8px 0 0; max-height:260px; overflow:auto; }
+  .tag { font-size:11px; padding:2px 6px; border-radius:6px; background:#22314f; color:#a9c4ff; margin-left:6px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:#2a2f3a; padding:10px 14px; border-radius:10px; display:none; }
+</style>
+</head>
+<body>
+<h1>Il2CppDumper <span class="small" id="ver"></span></h1>
+
+<div class="card">
+  <h2>Games</h2>
+  <div id="games"><div class="small">Loading…</div></div>
+  <div class="row">
+    <input type="text" id="addPkg" placeholder="package name, e.g. com.dts.freefiremax" class="grow">
+    <button id="addBtn">Add</button>
+  </div>
+  <div class="small">Changes apply the next time the game starts. "Dump now" needs the game open (best in the lobby).</div>
+</div>
+
+<div class="card">
+  <h2>Settings</h2>
+  <div class="row"><span class="grow">Dump automatically when the game starts</span><input type="checkbox" id="auto_dump"></div>
+  <div class="row"><span class="grow">Delay after start (seconds)</span><input type="number" id="delay" min="0" max="3600" style="width:90px"></div>
+  <div class="row"><span class="grow">Write script.json</span><input type="checkbox" id="script"></div>
+  <div class="row"><span class="grow">TypeInfo addresses in script.json</span><input type="checkbox" id="typeinfo"></div>
+  <div class="row"><span class="grow">Library name</span><input type="text" id="lib" style="width:150px"></div>
+  <div class="row"><span class="grow">Output folder<br><input type="text" id="out_dir"></span></div>
+  <div class="row"><button id="saveBtn">Save settings</button></div>
+</div>
+
+<div class="card">
+  <h2>Saved dumps</h2>
+  <div id="dumps"><div class="small">Loading…</div></div>
+</div>
+
+<div class="card">
+  <h2>Log</h2>
+  <button class="ghost" id="logBtn">Refresh</button>
+  <pre id="log"></pre>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const ROOT = '/data/adb/il2cppdumper';
+const CONF = ROOT + '/config.conf';
+const PKG_RE = /^[A-Za-z][A-Za-z0-9_.]*$/;
+let cfg = { packages: [] };
+
+// KernelSU / APatch / MMRL WebUI bridge: ksu.exec(cmd, optionsJson, callbackName) -> callback(errno, stdout, stderr)
+function exec(cmd) {
+  return new Promise(resolve => {
+    if (typeof ksu === 'undefined') { resolve({ code: 1, out: '', err: 'no ksu bridge (open this page from the root manager)' }); return; }
+    const cb = 'cb_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+    window[cb] = (code, out, err) => { delete window[cb]; resolve({ code, out: out || '', err: err || '' }); };
+    ksu.exec(cmd, '{}', cb);
+  });
+}
+function toast(msg) {
+  if (typeof ksu !== 'undefined' && ksu.toast) { ksu.toast(msg); return; }
+  const t = document.getElementById('toast'); t.textContent = msg; t.style.display = 'block';
+  setTimeout(() => t.style.display = 'none', 2500);
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+function parseConf(text) {
+  const c = { packages: [], auto_dump: '1', delay: '20', script: '1', typeinfo: '1', wait_lib: '60', lib: 'libil2cpp.so',
+              out_dir: '/storage/emulated/0/Download/dumps-zygisk' };
+  for (const line of text.split('\n')) {
+    const i = line.indexOf('='); if (i < 0 || line.startsWith('#')) continue;
+    const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
+    if (k === 'package') { if (PKG_RE.test(v) && !c.packages.includes(v)) c.packages.push(v); } else c[k] = v;
+  }
+  return c;
+}
+function confText(c) {
+  let s = c.packages.map(p => 'package=' + p).join('\n') + '\n';
+  for (const k of ['auto_dump', 'delay', 'script', 'typeinfo', 'wait_lib', 'lib', 'out_dir']) s += k + '=' + c[k] + '\n';
+  return s;
+}
+async function writeConf() {
+  const b64 = btoa(unescape(encodeURIComponent(confText(cfg))));     // base64: no shell quoting issues
+  const r = await exec(`mkdir -p ${ROOT} && echo ${b64} | base64 -d > ${CONF}.tmp && mv ${CONF}.tmp ${CONF}`);
+  if (r.code !== 0) toast('Save failed: ' + r.err); return r.code === 0;
+}
+
+async function loadConf() {
+  const r = await exec(`cat ${CONF} 2>/dev/null`);
+  cfg = parseConf(r.out);
+  document.getElementById('auto_dump').checked = cfg.auto_dump === '1';
+  document.getElementById('delay').value = cfg.delay;
+  document.getElementById('script').checked = cfg.script === '1';
+  document.getElementById('typeinfo').checked = cfg.typeinfo === '1';
+  document.getElementById('lib').value = cfg.lib;
+  document.getElementById('out_dir').value = cfg.out_dir;
+}
+
+async function unityApps() {
+  const r = await exec(`for f in /data/app/*/*/lib/*/libil2cpp.so /data/app/*/lib/*/libil2cpp.so; do [ -f "$f" ] && echo "$f"; done`);
+  const set = new Set();
+  for (const l of r.out.split('\n')) { const m = l.match(/\/([A-Za-z][A-Za-z0-9_.]*)-[^/]*\/lib\//); if (m) set.add(m[1]); }
+  return [...set].sort();
+}
+
+async function statusOf(p) {
+  const r = await exec(`cat ${ROOT}/status/${p} 2>/dev/null; echo "running=$(pidof ${p} >/dev/null 2>&1 && echo 1 || echo 0)"`);
+  const s = {}; for (const l of r.out.split('\n')) { const i = l.indexOf('='); if (i > 0) s[l.slice(0, i)] = l.slice(i + 1); }
+  return s;
+}
+
+async function renderGames() {
+  const found = await unityApps();
+  const all = [...new Set([...cfg.packages, ...found])];
+  const box = document.getElementById('games');
+  if (!all.length) { box.innerHTML = '<div class="small">No Unity (il2cpp) game found. Add a package below.</div>'; return; }
+  box.innerHTML = '';
+  for (const p of all) {
+    const on = cfg.packages.includes(p), st = on ? await statusOf(p) : {};
+    const row = document.createElement('div'); row.className = 'row';
+    const state = !on ? '' : (st.running === '1' ? '<span class="ok">running</span>' : 'not running')
+      + (st.state ? ' · ' + esc(st.state) + (st.time ? ' ' + esc(st.time) : '') : '');
+    row.innerHTML = `<input type="checkbox" ${on ? 'checked' : ''}><div class="grow">${esc(p)}${found.includes(p) ? '<span class="tag">il2cpp</span>' : ''}
+      <div class="small">${state}</div></div>${on ? '<button>Dump now</button>' : ''}`;
+    row.querySelector('input').onchange = async e => {
+      cfg.packages = e.target.checked ? [...cfg.packages, p] : cfg.packages.filter(x => x !== p);
+      if (await writeConf()) { toast(e.target.checked ? 'Added ' + p : 'Removed ' + p); renderGames(); }
+    };
+    const btn = row.querySelector('button');
+    if (btn) btn.onclick = () => dumpNow(p, btn);
+    box.appendChild(row);
+  }
+}
+
+async function dumpNow(p, btn) {
+  if (!PKG_RE.test(p)) return;
+  const st = await statusOf(p);
+  if (st.running !== '1') { toast(p + ' is not running: open the game first'); return; }
+  const before = st.time || '';
+  btn.disabled = true; btn.textContent = 'Dumping…';
+  await exec(`mkdir -p ${ROOT}/trigger && echo 1 > ${ROOT}/trigger/${p}`);
+  for (let i = 0; i < 180; i++) {
+    await new Promise(r => setTimeout(r, 1000));
+    const s = await statusOf(p);
+    if (s.state === 'saved' && (s.time || '') > before) {
+      btn.disabled = false; btn.textContent = 'Dump now';
+      toast(s.result === 'ok' ? 'Saved: ' + s.last : 'Dump finished with errors: see info.txt');
+      renderGames(); renderDumps(); return;
+    }
+    if (s.state === 'copy_failed') { btn.disabled = false; btn.textContent = 'Dump now'; toast('Could not copy to the output folder: see log'); return; }
+  }
+  btn.disabled = false; btn.textContent = 'Dump now'; toast('No result after 3 minutes: see log');
+}
+
+async function renderDumps() {
+  const box = document.getElementById('dumps');
+  const out = cfg.out_dir.replace(/'/g, '');
+  const r = await exec(`cd '${out}' 2>/dev/null && for d in */*/; do [ -d "$d" ] && echo "$d"; done | sort -r | head -30`);
+  const dirs = r.out.split('\n').filter(Boolean);
+  if (!dirs.length) { box.innerHTML = '<div class="small">None yet. Folder: ' + esc(out) + '</div>'; return; }
+  box.innerHTML = '';
+  for (const d of dirs) {
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = `<div class="grow">${esc(d.replace(/\/$/, ''))}<div class="small"></div></div><button class="ghost">info</button>`;
+    row.querySelector('button').onclick = async () => {
+      const i = await exec(`cat '${out}/${d.replace(/'/g, '')}info.txt' 2>/dev/null; ls -l '${out}/${d.replace(/'/g, '')}' | tail -n +2`);
+      let pre = row.querySelector('pre'); if (!pre) { pre = document.createElement('pre'); row.querySelector('.grow').appendChild(pre); }
+      pre.textContent = i.out || i.err;
+    };
+    box.appendChild(row);
+  }
+}
+
+async function renderLog() {
+  const r = await exec(`tail -40 ${ROOT}/log.txt 2>/dev/null`);
+  document.getElementById('log').textContent = r.out || '(empty: the log fills when a target game starts)';
+}
+
+document.getElementById('addBtn').onclick = async () => {
+  const p = document.getElementById('addPkg').value.trim();
+  if (!PKG_RE.test(p)) { toast('Not a package name'); return; }
+  if (!cfg.packages.includes(p)) cfg.packages.push(p);
+  if (await writeConf()) { document.getElementById('addPkg').value = ''; toast('Added ' + p); renderGames(); }
+};
+document.getElementById('saveBtn').onclick = async () => {
+  const d = parseInt(document.getElementById('delay').value, 10);
+  const lib = document.getElementById('lib').value.trim(), out = document.getElementById('out_dir').value.trim();
+  if (!(d >= 0 && d <= 3600)) { toast('Delay must be 0..3600'); return; }
+  if (!/^[A-Za-z0-9_.+-]+$/.test(lib)) { toast('Library name: file name only'); return; }
+  if (!/^\/[A-Za-z0-9_.\/ -]+$/.test(out) || out.includes('..')) { toast('Output folder: absolute path'); return; }
+  cfg.auto_dump = document.getElementById('auto_dump').checked ? '1' : '0';
+  cfg.delay = String(d);
+  cfg.script = document.getElementById('script').checked ? '1' : '0';
+  cfg.typeinfo = document.getElementById('typeinfo').checked ? '1' : '0';
+  cfg.lib = lib; cfg.out_dir = out;
+  if (await writeConf()) toast('Saved. Applies on the next game start.');
+};
+document.getElementById('logBtn').onclick = renderLog;
+
+(async () => {
+  const v = await exec(`grep '^version=' /data/adb/modules/zygisk_il2cppdumper/module.prop 2>/dev/null | cut -d= -f2`);
+  document.getElementById('ver').textContent = v.out.trim();
+  await loadConf();
+  await renderGames();
+  await renderDumps();
+  await renderLog();
+})();
+</script>
+</body>
+</html>

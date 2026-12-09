@@ -1,9 +1,9 @@
 ext {
     moduleLibraryName = "il2cppdumper"
     magiskModuleId = "zygisk_il2cppdumper"
-    moduleName = "Il2CppDumper"
-    moduleAuthor = "Perfare"
-    moduleDescription = "Il2CppDumper Zygisk version."
-    moduleVersion = "v1.2.0"
-    moduleVersionCode = 1
+    moduleName = "Il2CppDumper (menu)"
+    moduleAuthor = "Perfare, menu by Ritmada"
+    moduleDescription = "Zygisk il2cpp dumper with a menu: pick games, dump on start or on demand. dump.cs + script.json (methods, file offsets, TypeInfo) to Download/dumps-zygisk."
+    moduleVersion = "v2.0.0"
+    moduleVersionCode = 200
 }

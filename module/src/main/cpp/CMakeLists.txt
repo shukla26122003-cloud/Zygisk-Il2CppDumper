@@ -35,8 +35,13 @@ aux_source_directory(xdl xdl-src)
 
 add_library(${MODULE_NAME} SHARED
         main.cpp
+        companion.cpp
+        config.cpp
+        fsutil.cpp
         hack.cpp
         il2cpp_dump.cpp
+        dump_writer.cpp
+        libinfo.cpp
         ${xdl-src})
 target_link_libraries(${MODULE_NAME} log)
 

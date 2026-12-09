@@ -1,80 +1,91 @@
+// Zygisk entry. For every app start, asks the root companion whether this package is a target; non-targets
+// unload the module at once. Targets get a dumper thread after specialization.
+
 #include <cstring>
-#include <thread>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/types.h>
+#include <thread>
 #include <unistd.h>
-#include <cinttypes>
+
 #include "hack.h"
-#include "zygisk.hpp"
-#include "game.h"
 #include "log.h"
+#include "proto.h"
+#include "zygisk.hpp"
 
 using zygisk::Api;
 using zygisk::AppSpecializeArgs;
 using zygisk::ServerSpecializeArgs;
 
+void companion_handler(int fd);   // companion.cpp
+
 class MyModule : public zygisk::ModuleBase {
 public:
-    void onLoad(Api *api, JNIEnv *env) override {
-        this->api = api;
-        this->env = env;
+    void onLoad(Api *a, JNIEnv *e) override {
+        this->api = a;
+        this->env = e;
     }
 
     void preAppSpecialize(AppSpecializeArgs *args) override {
-        auto package_name = env->GetStringUTFChars(args->nice_name, nullptr);
-        auto app_data_dir = env->GetStringUTFChars(args->app_data_dir, nullptr);
-        preSpecialize(package_name, app_data_dir);
-        env->ReleaseStringUTFChars(args->nice_name, package_name);
-        env->ReleaseStringUTFChars(args->app_data_dir, app_data_dir);
+        std::string pkg, dir;
+        if (args->nice_name) {
+            auto s = env->GetStringUTFChars(args->nice_name, nullptr);
+            pkg = s;
+            env->ReleaseStringUTFChars(args->nice_name, s);
+        }
+        if (args->app_data_dir) {
+            auto s = env->GetStringUTFChars(args->app_data_dir, nullptr);
+            dir = s;
+            env->ReleaseStringUTFChars(args->app_data_dir, s);
+        }
+        std::string config;
+        bool enabled = false;
+        int fd = pkg.empty() || dir.empty() ? -1 : api->connectCompanion();
+        if (fd >= 0) {
+            uint32_t en = 0;
+            if (proto::send_str(fd, pkg) && proto::send_str(fd, dir) && proto::send_u32(fd, (uint32_t) getpid())
+                && proto::recv_u32(fd, en) && proto::recv_str(fd, config)) {
+                enabled = en == 1;
+            }
+            close(fd);
+        }
+        if (!enabled) {
+            api->setOption(zygisk::Option::DLCLOSE_MODULE_LIBRARY);
+            return;
+        }
+        LOGI("target: %s", pkg.c_str());
+        session = new Session{dir, config};
+#if defined(__i386__) || defined(__x86_64__)
+#if defined(__i386__)
+        auto path = "zygisk/armeabi-v7a.so";
+#else
+        auto path = "zygisk/arm64-v8a.so";
+#endif
+        int dirfd = api->getModuleDir();
+        int afd = openat(dirfd, path, O_RDONLY);
+        if (afd != -1) {
+            struct stat sb{};
+            fstat(afd, &sb);
+            arm_len = (size_t) sb.st_size;
+            arm_lib = mmap(nullptr, arm_len, PROT_READ, MAP_PRIVATE, afd, 0);
+            close(afd);
+        } else {
+            LOGW("Unable to open arm file");
+        }
+#endif
     }
 
     void postAppSpecialize(const AppSpecializeArgs *) override {
-        if (enable_hack) {
-            std::thread hack_thread(hack_prepare, game_data_dir, data, length);
-            hack_thread.detach();
-        }
+        if (session) std::thread(hack_prepare, session, arm_lib, arm_len).detach();
     }
 
 private:
-    Api *api;
-    JNIEnv *env;
-    bool enable_hack;
-    char *game_data_dir;
-    void *data;
-    size_t length;
-
-    void preSpecialize(const char *package_name, const char *app_data_dir) {
-        if (strcmp(package_name, GamePackageName) == 0) {
-            LOGI("detect game: %s", package_name);
-            enable_hack = true;
-            game_data_dir = new char[strlen(app_data_dir) + 1];
-            strcpy(game_data_dir, app_data_dir);
-
-#if defined(__i386__)
-            auto path = "zygisk/armeabi-v7a.so";
-#endif
-#if defined(__x86_64__)
-            auto path = "zygisk/arm64-v8a.so";
-#endif
-#if defined(__i386__) || defined(__x86_64__)
-            int dirfd = api->getModuleDir();
-            int fd = openat(dirfd, path, O_RDONLY);
-            if (fd != -1) {
-                struct stat sb{};
-                fstat(fd, &sb);
-                length = sb.st_size;
-                data = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, 0);
-                close(fd);
-            } else {
-                LOGW("Unable to open arm file");
-            }
-#endif
-        } else {
-            api->setOption(zygisk::Option::DLCLOSE_MODULE_LIBRARY);
-        }
-    }
+    Api *api = nullptr;
+    JNIEnv *env = nullptr;
+    Session *session = nullptr;
+    void *arm_lib = nullptr;
+    size_t arm_len = 0;
 };
 
 REGISTER_ZYGISK_MODULE(MyModule)
+REGISTER_ZYGISK_COMPANION(companion_handler)
