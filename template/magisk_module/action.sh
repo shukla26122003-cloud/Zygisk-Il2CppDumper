@@ -81,6 +81,7 @@ toggle_game() {
 status() {
   echo "Targets: $(targets | tr '\n' ' ')"
   echo "Auto dump: $(get auto_dump)  delay: $(get delay)s  script: $(get script)  typeinfo: $(get typeinfo)"
+  echo "strings: $(get strings)  header: $(get header)  metadata: $(get metadata)  lib image: $(get lib_image)"
   echo "Output: $(get out_dir)"
   for p in $(targets); do
     echo "--- $p"; cat $ROOT/status/$p 2>/dev/null | head -12

@@ -4,8 +4,13 @@
 #include <string>
 
 struct DumpOptions {
-    bool script = true;     // write script.json
-    bool typeinfo = true;   // scan TypeInfo slots into script.json
+    bool script = true;         // write script.json
+    bool typeinfo = true;       // scan TypeInfo slots into script.json
+    bool strings = true;        // string literal + MethodInfo slots into script.json
+    bool header = true;         // il2cpp_structs.h
+    bool metadata = true;       // decrypted global-metadata.dat from memory
+    bool lib_image = true;      // libil2cpp image from memory
+    bool unity_version = true;  // ask UnityEngine.Application.unityVersion
 };
 
 // Resolves the il2cpp_* exports and waits until the VM is up. False when the library has no usable exports.

@@ -31,6 +31,11 @@ static void run_dump(const std::string &work, const cfg::Config &c) {
     DumpOptions opt;
     opt.script = c.script;
     opt.typeinfo = c.typeinfo;
+    opt.strings = c.strings;
+    opt.header = c.header;
+    opt.metadata = c.metadata;
+    opt.lib_image = c.lib_image;
+    opt.unity_version = c.unity_version;
     std::string info;
     bool ok = il2cpp_dump(tmp, opt, info);
     info = std::string("result         ") + (ok ? "ok" : "FAILED (see logcat tag Il2CppDumper)") + "\ntime           " + ts + "\n" + info;

@@ -27,3 +27,16 @@ dump.cs + script.json and the current offsets: expect 76 OK incl. GameFacade (Ty
   91 hits were il2cpp_defaults (0xb0ff518..) -> wrong for 13 corlib types. Fixed: keep_main_region() (largest group,
   64 KB gap), tested on the real hits (fixture). Nested TypeInfo names now Namespace.Outer.Inner.
 - OffsetUpdater on dump_2 + script_2 alone: 76 OK + 7 MANUAL; match vs old baseline: 76 EXACT, 0 changed.
+
+## Update — v2.1.0: more output
+- New: memdump.{h,cpp} (process_vm_readv reads, metadata finder: runtime pointer then magic scan, header check +
+  "mscorlib" in the string section; library memory image with fixed ELF headers), il2cpp_structs.h writer,
+  ScriptString + ScriptMetadataMethod sections, Unity version via Application.get_unityVersion, IDA/Ghidra scripts
+  (template/magisk_module/tools, copied by the companion to <out_dir>/tools), config keys strings/header/metadata/
+  lib_image/unity_version (+ WebUI toggles).
+- Host tests: writer, memdump (safe read, metadata pointer + magic + wiped magic, refused buffer, libc image bytes,
+  UTF-16, header, script sections), unit 27, companion 11, IDA + Ghidra scripts on fake APIs: all pass.
+- dump.cs writer unchanged: rewrite of dump_1 equals the device dump_2.cs except VA. OffsetUpdater with the new
+  script sections: 76 OK + 7 MANUAL.
+- NOT verified on a phone: whether FF's metadata header is standard enough to be found (if the game scrambles the
+  header table or encrypts names, info.txt says "not found"), image size/time, Unity version call, string scan.

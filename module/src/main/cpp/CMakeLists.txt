@@ -42,6 +42,7 @@ add_library(${MODULE_NAME} SHARED
         il2cpp_dump.cpp
         dump_writer.cpp
         libinfo.cpp
+        memdump.cpp
         ${xdl-src})
 target_link_libraries(${MODULE_NAME} log)
 

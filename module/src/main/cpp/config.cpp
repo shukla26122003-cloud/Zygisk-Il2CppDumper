@@ -57,6 +57,16 @@ void parse(const std::string &text, Config &c) {
             c.script = to_bool(v);
         } else if (k == "typeinfo") {
             c.typeinfo = to_bool(v);
+        } else if (k == "strings") {
+            c.strings = to_bool(v);
+        } else if (k == "header") {
+            c.header = to_bool(v);
+        } else if (k == "metadata") {
+            c.metadata = to_bool(v);
+        } else if (k == "lib_image") {
+            c.lib_image = to_bool(v);
+        } else if (k == "unity_version") {
+            c.unity_version = to_bool(v);
         } else if (k == "wait_lib") {
             c.wait_lib = to_int(v, c.wait_lib, 5, 600);
         } else if (k == "lib") {
@@ -74,6 +84,11 @@ std::string serialize(const Config &c) {
     s += "delay=" + std::to_string(c.delay) + "\n";
     s += std::string("script=") + (c.script ? "1" : "0") + "\n";
     s += std::string("typeinfo=") + (c.typeinfo ? "1" : "0") + "\n";
+    s += std::string("strings=") + (c.strings ? "1" : "0") + "\n";
+    s += std::string("header=") + (c.header ? "1" : "0") + "\n";
+    s += std::string("metadata=") + (c.metadata ? "1" : "0") + "\n";
+    s += std::string("lib_image=") + (c.lib_image ? "1" : "0") + "\n";
+    s += std::string("unity_version=") + (c.unity_version ? "1" : "0") + "\n";
     s += "wait_lib=" + std::to_string(c.wait_lib) + "\n";
     s += "lib=" + c.lib + "\n";
     s += "out_dir=" + c.out_dir + "\n";

@@ -8,12 +8,19 @@ Fork of Perfare's Zygisk-Il2CppDumper. No rebuild per game: pick games in a menu
 | file | content |
 |---|---|
 | `dump.cs` | same layout as the original runtime dump (OffsetUpdater reads it as a runtime dump); the RVA line also has the file offset: `// RVA: 0x.. Offset: 0x.. VA: 0x..`. Methods without code: `// RVA: -1 Offset: -1 VA: -1` |
-| `script.json` | `ScriptMethod` (Address, Rva, Offset, Name `Type::Method`, Signature, TypeName) like a runtime script_1.json, plus `TypeInfoPointers` (Address, Name, Type, DotNetType) like Il2CppInspector |
-| `info.txt` | result, library path, GNU build-id, base, counts, TypeInfo slots found, seconds |
+| `script.json` | `ScriptMethod` (Address, Rva, Offset, Name `Type::Method`, Signature, TypeName); `TypeInfoPointers` (Address, Name, Type, DotNetType); `ScriptString` (Address, Value: string literal slots); `ScriptMetadataMethod` (Address, Name, MethodAddress: MethodInfo slots) |
+| `il2cpp_structs.h` | C structs with the runtime's field offsets and instance sizes (inherited fields included, padding filled, overlapping fields as comments), static fields separately |
+| `global-metadata.dat` | the metadata as it sits in memory (decrypted if the game decrypts it), when found: through the runtime's own pointer, or by the magic number; a wiped magic is restored in the file |
+| `libil2cpp_base_0x....so` | memory image of the library (file offset = address, no section headers); give Il2CppDumper the hex in the name as dump address |
+| `info.txt` | result, build-id, base, counts, TypeInfo / string / MethodInfo slots, metadata and image result, Unity version, seconds |
 
-TypeInfo addresses are found by scanning the il2cpp library's writable segments for pointers to type definitions.
-Only slots the game has already used hold that pointer, so dump in the lobby ("Dump now") for the most coverage.
-A class found in more than one slot is listed with every address (OffsetUpdater then treats it as ambiguous).
+`Download/dumps-zygisk/tools/`: `ida_script.py`, `ghidra_script.py` (name methods, TypeInfo, strings, MethodInfo slots from
+script.json) and a README.
+
+Slots (TypeInfo, string literals, MethodInfo) only hold their value once the game has used them, so dump in the lobby
+("Dump now") for the most coverage. Only the region that holds the TypeInfo slots is used (pointers in il2cpp_defaults
+and other caches are left out). The full lists come from running Il2CppDumper / Il2CppInspector on the memory
+metadata + library image.
 
 ## Menu
 
@@ -27,6 +34,11 @@ auto_dump=1                     # dump on every game start
 delay=20                        # seconds after the il2cpp VM is ready
 script=1                        # write script.json
 typeinfo=1                      # TypeInfo scan
+strings=1                       # string literal + MethodInfo slots
+header=1                        # il2cpp_structs.h
+metadata=1                      # global-metadata.dat from memory
+lib_image=1                     # libil2cpp image from memory (large)
+unity_version=1                 # Application.unityVersion
 wait_lib=60                     # seconds to wait for the library
 lib=libil2cpp.so
 out_dir=/storage/emulated/0/Download/dumps-zygisk

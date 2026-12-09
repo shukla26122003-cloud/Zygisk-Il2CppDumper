@@ -18,6 +18,7 @@
 #include "il2cpp-class.h"
 #include "il2cpp-tabledefs.h"
 #include "libinfo.h"
+#include "memdump.h"
 #include "log.h"
 #include "xdl.h"
 
@@ -28,6 +29,7 @@
 #undef DO_API
 
 static uint64_t il2cpp_base = 0;
+static std::vector<std::vector<std::string>> method_names_;   // per class, method names (ScriptMetadataMethod)
 
 static void init_il2cpp_api(void *handle) {
 #define DO_API(r, n, p) {                      \
@@ -92,7 +94,14 @@ static std::string dotnet_name(Il2CppClass *klass) {
     return ns.empty() ? name : ns + "." + name;
 }
 
-static void collect_methods(Il2CppClass *klass, const li::LibInfo &lib, dw::Class &c) {
+struct MethodRef {
+    uint32_t cls;          // index into class_names
+    uint32_t method;       // index into the class's methods
+    uint64_t rva;
+};
+
+static void collect_methods(Il2CppClass *klass, const li::LibInfo &lib, dw::Class &c,
+                            std::unordered_map<uintptr_t, MethodRef> *index, uint32_t cls_index) {
     void *iter = nullptr;
     while (auto method = il2cpp_class_get_methods(klass, &iter)) {
         dw::Method m;
@@ -124,6 +133,7 @@ static void collect_methods(Il2CppClass *klass, const li::LibInfo &lib, dw::Clas
             p.name = cstr(il2cpp_method_get_param_name(method, i));
             m.params.push_back(std::move(p));
         }
+        if (index) index->emplace((uintptr_t) method, MethodRef{cls_index, (uint32_t) c.methods.size(), m.rva});
         c.methods.push_back(std::move(m));
     }
 }
@@ -225,6 +235,120 @@ static std::string class_header(Il2CppClass *klass) {
     return o;
 }
 
+// ---- struct header
+
+static void type_layout(const Il2CppType *t, dw::HField &f) {
+    int e = il2cpp_type_get_type ? il2cpp_type_get_type(t) : (int) t->type;
+    auto *k = il2cpp_class_from_type(t);
+    f.comment = k ? cstr(il2cpp_class_get_name(k)) : "?";
+    auto ints = [&](uint64_t n, bool sign) {
+        f.size = n;
+        f.ctype = n == 1 ? (sign ? "int8_t" : "uint8_t") : n == 2 ? (sign ? "int16_t" : "uint16_t")
+                : n == 4 ? (sign ? "int32_t" : "uint32_t") : (sign ? "int64_t" : "uint64_t");
+    };
+    switch (e) {
+        case IL2CPP_TYPE_BOOLEAN: case IL2CPP_TYPE_U1: ints(1, false); return;
+        case IL2CPP_TYPE_I1: ints(1, true); return;
+        case IL2CPP_TYPE_CHAR: case IL2CPP_TYPE_U2: ints(2, false); return;
+        case IL2CPP_TYPE_I2: ints(2, true); return;
+        case IL2CPP_TYPE_I4: ints(4, true); return;
+        case IL2CPP_TYPE_U4: ints(4, false); return;
+        case IL2CPP_TYPE_I8: ints(8, true); return;
+        case IL2CPP_TYPE_U8: ints(8, false); return;
+        case IL2CPP_TYPE_R4: f.ctype = "float"; f.size = 4; return;
+        case IL2CPP_TYPE_R8: f.ctype = "double"; f.size = 8; return;
+        default: break;
+    }
+    bool value = (e == IL2CPP_TYPE_VALUETYPE || e == IL2CPP_TYPE_GENERICINST) && k && il2cpp_class_is_valuetype(k);
+    if (value && il2cpp_class_value_size) {
+        uint32_t align = 0;
+        int32_t n = il2cpp_class_value_size(k, &align);
+        if (n > 0) {
+            if (il2cpp_class_is_enum(k) && (n == 1 || n == 2 || n == 4 || n == 8)) {
+                ints((uint64_t) n, true);
+            } else {
+                f.ctype = "uint8_t";
+                f.size = (uint64_t) n;
+                f.array_len = (uint64_t) n;
+            }
+            return;
+        }
+    }
+    f.ctype = "void*";   // reference types, pointers, generic parameters
+    f.size = sizeof(void *);
+}
+
+static bool build_struct(Il2CppClass *klass, const std::string &cname, const std::string &full, dw::HStruct &out,
+                         dw::HStruct &statics) {
+    auto flags = il2cpp_class_get_flags(klass);
+    if (flags & TYPE_ATTRIBUTE_INTERFACE || il2cpp_class_is_enum(klass)) return false;
+    if (il2cpp_class_is_generic && il2cpp_class_is_generic(klass)) return false;   // open generic: no layout
+    bool value = il2cpp_class_is_valuetype(klass);
+    const uint64_t header = 2 * sizeof(void *);
+    out.cname = cname;
+    statics.cname = cname + "_StaticFields";
+    statics.comment = full + " static fields (offsets inside the class's static data)";
+    if (value) {
+        uint32_t align = 0;
+        int32_t n = il2cpp_class_value_size ? il2cpp_class_value_size(klass, &align) : 0;
+        out.size = n > 0 ? (uint64_t) n : 0;
+        out.comment = full + " (struct, unboxed), size 0x" + dw::hex(out.size);
+    } else {
+        int32_t n = il2cpp_class_instance_size ? il2cpp_class_instance_size(klass) : 0;
+        out.size = n > 0 ? (uint64_t) n : 0;
+        out.comment = full + " (class), instance size 0x" + dw::hex(out.size);
+        out.fields.push_back({"void*", "klass", "Il2CppClass*", 0, sizeof(void *), 0});
+        out.fields.push_back({"void*", "monitor", "", sizeof(void *), sizeof(void *), 0});
+    }
+    int depth = 0;
+    for (Il2CppClass *k = klass; k && depth < 32; k = value ? nullptr : il2cpp_class_get_parent(k), depth++) {
+        void *iter = nullptr;
+        while (auto field = il2cpp_class_get_fields(k, &iter)) {
+            auto attrs = il2cpp_field_get_flags(field);
+            if (attrs & FIELD_ATTRIBUTE_LITERAL) continue;
+            dw::HField f;
+            f.name = dw::c_ident(cstr(il2cpp_field_get_name(field)));
+            type_layout(il2cpp_field_get_type(field), f);
+            int64_t off = (int64_t) il2cpp_field_get_offset(field);
+            if (attrs & FIELD_ATTRIBUTE_STATIC) {
+                if (k != klass || off < 0) continue;   // thread-static has no fixed offset
+                f.offset = (uint64_t) off;
+                statics.fields.push_back(f);
+                continue;
+            }
+            if (off < 0) continue;
+            if (value) {
+                if ((uint64_t) off < header) continue;
+                off -= (int64_t) header;
+            }
+            if (k != klass) f.comment += " (from " + cstr(il2cpp_class_get_name(k)) + ")";
+            f.offset = (uint64_t) off;
+            out.fields.push_back(f);
+        }
+    }
+    return true;
+}
+
+// ---- Unity version through UnityEngine.Application.get_unityVersion
+static std::string unity_version(const std::vector<const Il2CppImage *> &images) {
+    if (!il2cpp_class_from_name || !il2cpp_class_get_method_from_name || !il2cpp_runtime_invoke || !il2cpp_string_chars) return "";
+    for (auto *img : images) {
+        std::string n = cstr(il2cpp_image_get_name(img));
+        if (n != "UnityEngine.CoreModule.dll" && n != "UnityEngine.dll") continue;
+        auto *app = il2cpp_class_from_name(img, "UnityEngine", "Application");
+        if (!app) continue;
+        auto *m = il2cpp_class_get_method_from_name(app, "get_unityVersion", 0);
+        if (!m) continue;
+        Il2CppException *exc = nullptr;
+        auto *str = (Il2CppString *) il2cpp_runtime_invoke(m, nullptr, nullptr, &exc);
+        if (exc || !str) return "";
+        auto len = il2cpp_string_length(str);
+        if (len <= 0 || len > 64) return "";
+        return md::utf8(reinterpret_cast<const uint16_t *>(il2cpp_string_chars(str)), (size_t) len);
+    }
+    return "";
+}
+
 bool il2cpp_api_init(void *handle) {
     LOGI("il2cpp_handle: %p", handle);
     init_il2cpp_api(handle);
@@ -276,13 +400,20 @@ bool il2cpp_dump(const std::string &dir, const DumpOptions &opt, std::string &in
     auto thread = il2cpp_thread_attach(domain);
     li::LibInfo lib = li::find((uintptr_t) il2cpp_base, "");
     LOGI("dumping to %s (lib %s, build-id %s)", dir.c_str(), lib.path.c_str(), lib.build_id.c_str());
+    std::string lines;
+    auto line = [&](const std::string &k, const std::string &v) {
+        lines += k;
+        lines.append(k.size() < 15 ? 15 - k.size() : 1, ' ');
+        lines += v + "\n";
+    };
 
-    Out dump, script;
+    Out dump, script, header;
     if (!dump.open(dir + "/dump.cs")) {
         LOGE("cannot write %s/dump.cs", dir.c_str());
         return false;
     }
     if (opt.script && !script.open(dir + "/script.json")) LOGW("cannot write script.json");
+    if (opt.header && !header.open(dir + "/il2cpp_structs.h")) LOGW("cannot write il2cpp_structs.h");
 #if defined(__aarch64__)
     const char *arch = "Arm64";
 #elif defined(__arm__)
@@ -293,25 +424,34 @@ bool il2cpp_dump(const std::string &dir, const DumpOptions &opt, std::string &in
     const char *arch = "X86";
 #endif
     dw::ScriptWriter *sw = script.f ? new dw::ScriptWriter(script.f, arch) : nullptr;
+    if (header.f) dw::write_header_start(header.f);
 
     size_t size = 0;
     auto assemblies = il2cpp_domain_get_assemblies(domain, &size);
     std::vector<std::string> images;
-    for (size_t i = 0; i < size; ++i) images.emplace_back(cstr(il2cpp_image_get_name(il2cpp_assembly_get_image(assemblies[i]))));
+    std::vector<const Il2CppImage *> image_ptrs;
+    for (size_t i = 0; i < size; ++i) {
+        auto img = il2cpp_assembly_get_image(assemblies[i]);
+        image_ptrs.push_back(img);
+        images.emplace_back(cstr(il2cpp_image_get_name(img)));
+    }
     dw::write_images(dump.f, images);
 
-    std::unordered_map<uintptr_t, uint32_t> class_index;   // Il2CppClass* -> index into class_names
-    std::vector<std::string> class_names;
-    uint64_t classes = 0, methods = 0, fields = 0;
+    std::unordered_map<uintptr_t, uint32_t> class_index;     // Il2CppClass* -> index into class_names
+    std::unordered_map<uintptr_t, MethodRef> method_index;   // MethodInfo* -> class / method / RVA
+    std::vector<std::string> class_names, script_names;      // .NET name (TypeInfo), Type name used in script
+    std::unordered_map<std::string, int> struct_names;
+    uint64_t classes = 0, methods = 0, fields = 0, structs = 0;
     if (!il2cpp_image_get_class) {
         LOGE("il2cpp_image_get_class missing (Unity older than 2018.3): not supported by this build");
     } else {
         for (size_t i = 0; i < size; ++i) {
-            auto image = il2cpp_assembly_get_image(assemblies[i]);
+            auto image = image_ptrs[i];
             auto count = il2cpp_image_get_class_count(image);
             for (size_t j = 0; j < count; ++j) {
                 auto klass = const_cast<Il2CppClass *>(il2cpp_image_get_class(image, j));
                 if (!klass) continue;
+                uint32_t ci = (uint32_t) class_names.size();
                 dw::Class c;
                 c.dll = images[i];
                 c.ns = cstr(il2cpp_class_get_namespace(klass));
@@ -319,50 +459,122 @@ bool il2cpp_dump(const std::string &dir, const DumpOptions &opt, std::string &in
                 c.header = class_header(klass);
                 collect_fields(klass, c);
                 collect_properties(klass, c);
-                collect_methods(klass, lib, c);
+                collect_methods(klass, lib, c, opt.strings ? &method_index : nullptr, ci);
                 dw::write_class(dump.f, c);
                 if (sw)
                     for (const auto &m : c.methods) sw->method(c, m);
-                class_index.emplace((uintptr_t) klass, (uint32_t) class_names.size());
-                class_names.push_back(dotnet_name(klass));
+                std::string full = dotnet_name(klass);
+                class_index.emplace((uintptr_t) klass, ci);
+                class_names.push_back(full);
+                script_names.push_back(dw::type_name(c));
+                if (header.f) {
+                    dw::HStruct st, stat;
+                    std::string cname = dw::c_ident(full);
+                    int n = ++struct_names[cname];
+                    if (n > 1) cname += "_" + std::to_string(n);
+                    if (build_struct(klass, cname, full, st, stat)) {
+                        dw::write_struct(header.f, st);
+                        if (!stat.fields.empty()) dw::write_struct(header.f, stat);
+                        structs++;
+                    }
+                }
                 classes++;
                 methods += c.methods.size();
                 fields += c.fields.size();
+                method_names_.emplace_back();
+                if (opt.strings)
+                    for (const auto &m : c.methods) method_names_.back().push_back(m.name);
             }
         }
     }
+    line("lib", lib.path);
+    line("build-id", lib.build_id.empty() ? "none" : lib.build_id);
+    line("base", "0x" + dw::hex(il2cpp_base));
+    line("images", std::to_string(images.size()));
+    line("classes", std::to_string(classes));
+    line("fields", std::to_string(fields));
+    line("methods", std::to_string(methods));
+    if (sw) line("script methods", std::to_string(sw->methods()));
+    if (header.f) line("structs", std::to_string(structs) + " in il2cpp_structs.h");
 
     // TypeInfo slots: words in the library's writable segments that hold an Il2CppClass* of a type definition.
     // Only slots the game has already used hold the pointer; the others still hold an encoded index.
-    uint64_t ti_hits = 0, ti_classes = 0, ti_multi = 0, words = 0, ti_dropped = 0;
+    std::vector<std::pair<uint64_t, uint32_t>> ti_hits;
     if (sw && opt.typeinfo && lib.found) {
-        auto ranges = li::writable_ranges(lib);
-        auto res = li::scan(ranges, lib.bias, class_index);
-        words = res.words;
-        std::sort(res.hits.begin(), res.hits.end());
-        ti_dropped = li::keep_main_region(res.hits);   // il2cpp_defaults and other caches are not slots
+        auto res = li::scan(li::writable_ranges(lib), lib.bias, class_index);
+        ti_hits = std::move(res.hits);
+        std::sort(ti_hits.begin(), ti_hits.end());
+        uint64_t dropped = li::keep_main_region(ti_hits);   // il2cpp_defaults and other caches are not slots
         std::vector<uint32_t> per_class(class_names.size(), 0);
-        for (const auto &h : res.hits) per_class[h.second]++;
-        sw->begin_typeinfo();
-        for (const auto &h : res.hits) sw->typeinfo(h.first, class_names[h.second]);
-        ti_hits = res.hits.size();
+        for (const auto &h : ti_hits) per_class[h.second]++;
+        uint64_t ti_classes = 0, ti_multi = 0;
         for (auto n : per_class) {
             if (n) ti_classes++;
             if (n > 1) ti_multi++;
         }
+        sw->begin_typeinfo();
+        for (const auto &h : ti_hits) sw->typeinfo(h.first, class_names[h.second]);
+        line("typeinfo", std::to_string(ti_hits.size()) + " slots for " + std::to_string(ti_classes) + " classes ("
+                             + std::to_string(ti_multi) + " in more than one slot), " + std::to_string(res.words)
+                             + " words scanned, " + std::to_string(dropped) + " pointers outside the slot region left out");
     }
-    double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-    char b[1024];
-    snprintf(b, sizeof b,
-             "lib            %s\nbuild-id       %s\nbase           0x%" PRIx64 "\nimages         %zu\nclasses        %" PRIu64
-             "\nfields         %" PRIu64 "\nmethods        %" PRIu64 "\nscript methods %" PRIu64
-             "\ntypeinfo       %" PRIu64 " slots for %" PRIu64 " classes (%" PRIu64
-             " classes in more than one slot), %" PRIu64 " words scanned, %" PRIu64
-             " class pointers outside the slot region left out\nseconds        %.1f\n",
-             lib.path.c_str(), lib.build_id.empty() ? "none" : lib.build_id.c_str(), il2cpp_base, images.size(), classes,
-             fields, methods, sw ? sw->methods() : 0, ti_hits, ti_classes, ti_multi, words, ti_dropped, secs);
-    info = b;
+    // String literal and MethodInfo slots, in the same region as the TypeInfo slots (or all writable data).
+    if (sw && opt.strings && lib.found) {
+        auto mm = md::maps();
+        std::vector<li::Range> ranges = li::writable_ranges(lib);
+        if (!ti_hits.empty()) {
+            uintptr_t lo = lib.bias + ti_hits.front().first, hi = lib.bias + ti_hits.back().first;
+            lo = lo > 0x10000 ? lo - 0x10000 : 0;
+            hi += 0x10000;
+            ranges = li::intersect(ranges, {{lo, hi}});
+        }
+        Il2CppClass *string_class = il2cpp_get_corlib && il2cpp_class_from_name
+                                        ? il2cpp_class_from_name(il2cpp_get_corlib(), "System", "String") : nullptr;
+        const uintptr_t obj = 2 * sizeof(void *);
+        uint64_t n_str = 0, n_meth = 0;
+        std::vector<std::pair<uint64_t, std::string>> strs;
+        std::vector<std::pair<uint64_t, const MethodRef *>> meths;
+        for (const auto &r : ranges) {
+            for (uintptr_t p = (r.start + 7) & ~(uintptr_t) 7; p + sizeof(void *) <= r.end; p += sizeof(void *)) {
+                uintptr_t v;
+                memcpy(&v, reinterpret_cast<const void *>(p), sizeof v);
+                if (!v) continue;
+                auto mi = method_index.find(v);
+                if (mi != method_index.end()) {
+                    meths.emplace_back(p - lib.bias, &mi->second);
+                    continue;
+                }
+                if (!string_class || (v & 7) || !md::readable(mm, v, obj + 4)) continue;
+                uintptr_t head[2];
+                int32_t len = 0;
+                if (md::safe_read(v, head, sizeof head) != sizeof head || head[0] != (uintptr_t) string_class) continue;
+                if (md::safe_read(v + obj, &len, 4) != 4 || len < 0 || len > (1 << 16)) continue;
+                std::vector<uint16_t> chars((size_t) len);
+                if (len && md::safe_read(v + obj + 4, chars.data(), (size_t) len * 2) != (size_t) len * 2) continue;
+                strs.emplace_back(p - lib.bias, md::utf8(chars.data(), chars.size()));
+            }
+        }
+        sw->section("ScriptString");
+        for (const auto &x : strs) {
+            sw->string(x.first, x.second);
+            n_str++;
+        }
+        sw->section("ScriptMetadataMethod");
+        for (const auto &x : meths) {
+            const MethodRef &m = *x.second;
+            sw->metadata_method(x.first, script_names[m.cls] + "::" + method_names_[m.cls][m.method], m.rva);
+            n_meth++;
+        }
+        line("strings", std::to_string(n_str) + " string literal slots (already used by the game)");
+        line("method slots", std::to_string(n_meth) + " MethodInfo slots");
+    }
+
+    if (opt.unity_version) {
+        std::string uv = unity_version(image_ptrs);
+        line("unity", uv.empty() ? "unknown" : uv);
+    }
+
     if (sw) {
         std::string extra = "\"Generator\": \"zygisk-il2cppdumper-menu\",\n  \"BuildId\": \"" + lib.build_id + "\"";
         sw->end(extra);
@@ -370,7 +582,36 @@ bool il2cpp_dump(const std::string &dir, const DumpOptions &opt, std::string &in
     }
     bool ok = dump.close();
     ok = script.close() && ok;
+    ok = header.close() && ok;
     if (il2cpp_thread_detach && thread) il2cpp_thread_detach(thread);
+
+    // Decrypted metadata and the library image, straight from memory (for Il2CppDumper / Il2CppInspector / IDA).
+    if (opt.metadata) {
+        auto mm = md::maps();
+        md::Metadata meta = md::find_metadata(lib, mm);
+        if (meta.found && md::save_metadata(meta, dir + "/global-metadata.dat")) {
+            line("metadata", "global-metadata.dat, " + std::to_string(meta.size) + " bytes, version "
+                                 + std::to_string(meta.version) + ", found by " + meta.how + " at 0x" + dw::hex(meta.addr)
+                                 + (meta.sanity == md::kSanity ? "" : " (magic was wiped, restored in the file)"));
+        } else {
+            line("metadata", "not found (header layout or string section not standard: encrypted/custom metadata)");
+        }
+    }
+    if (opt.lib_image && lib.found) {
+        std::string name = "libil2cpp_base_0x" + dw::hex(lib.bias) + ".so";
+        uint64_t n = 0;
+        if (md::save_lib_image(lib, dir + "/" + name, n))
+            line("lib image", name + ", " + std::to_string(n) + " bytes (memory image; dump address 0x" + dw::hex(lib.bias) + ")");
+        else
+            line("lib image", "failed");
+    }
+
+    double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    char b[64];
+    snprintf(b, sizeof b, "%.1f", secs);
+    line("seconds", b);
+    info = lines;
+    method_names_.clear();
     LOGI("dump done in %.1f s: %" PRIu64 " classes", secs, classes);
     return ok && classes > 0;
 }

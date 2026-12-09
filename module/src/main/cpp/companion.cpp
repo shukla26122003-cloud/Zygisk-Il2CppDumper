@@ -20,6 +20,17 @@ namespace {
 
 const std::string kRoot = cfg::kRoot;
 const std::string kLog = kRoot + "/log.txt";
+const std::string kTools = "/data/adb/modules/zygisk_il2cppdumper/tools";   // IDA / Ghidra scripts shipped in the zip
+
+// Puts the IDA / Ghidra scripts next to the dumps (once per delivery; small files).
+void copy_tools(const std::string &base) {
+    if (!fsu::is_dir(kTools)) return;
+    std::string to = base + "/tools";
+    if (!fsu::mkdirs(to, 0775, true)) return;
+    for (const auto &f : fsu::list(kTools)) {
+        if (fsu::copy_file(kTools + "/" + f, to + "/" + f, 0664)) fsu::own_like(to + "/" + f, to);
+    }
+}
 
 void log(const std::string &line) { fsu::append_log(kLog, line, 256 * 1024); }
 
@@ -83,6 +94,7 @@ bool deliver(const std::string &src, const std::string &pkg, const std::string &
         }
         if (ok) {
             dest_out = dest;
+            copy_tools(base);
             return true;
         }
         fsu::remove_tree(dest);

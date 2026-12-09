@@ -3,7 +3,7 @@ ext {
     magiskModuleId = "zygisk_il2cppdumper"
     moduleName = "Il2CppDumper (menu)"
     moduleAuthor = "Perfare, menu by Ritmada"
-    moduleDescription = "Zygisk il2cpp dumper with a menu: pick games, dump on start or on demand. dump.cs + script.json (methods, file offsets, TypeInfo) to Download/dumps-zygisk."
-    moduleVersion = "v2.0.0"
-    moduleVersionCode = 200
+    moduleDescription = "Zygisk il2cpp dumper with a menu: pick games, dump on start or on demand. dump.cs, script.json (methods, TypeInfo, strings, MethodInfo), struct header, decrypted global-metadata.dat and libil2cpp image to Download/dumps-zygisk."
+    moduleVersion = "v2.1.0"
+    moduleVersionCode = 210
 }

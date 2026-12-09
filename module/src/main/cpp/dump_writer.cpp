@@ -1,5 +1,6 @@
 #include "dump_writer.h"
 
+#include <algorithm>
 #include <cinttypes>
 
 namespace dw {
@@ -90,34 +91,84 @@ ScriptWriter::ScriptWriter(FILE *f, const char *arch) : f_(f) {
     fprintf(f_, "{\n  \"Architecture\": \"%s\",\n  \"ScriptMethod\": [", arch);
 }
 
+void ScriptWriter::sep() {
+    fputs(in_section_++ ? "," : "", f_);
+}
+
 void ScriptWriter::method(const Class &c, const Method &m) {
     if (m.rva == kNoAddr) return;
     std::string tn = type_name(c);
-    fprintf(f_, "%s\n    {\n      \"Address\": %" PRIu64 ",\n      \"Rva\": %" PRIu64 ",\n", methods_ ? "," : "", m.rva, m.rva);
+    sep();
+    fprintf(f_, "\n    {\n      \"Address\": %" PRIu64 ",\n      \"Rva\": %" PRIu64 ",\n", m.rva, m.rva);
     if (m.offset != kNoAddr) fprintf(f_, "      \"Offset\": %" PRIu64 ",\n", m.offset);
     fprintf(f_, "      \"Name\": \"%s\",\n      \"Signature\": \"%s\",\n      \"TypeName\": \"%s\"\n    }",
             json_escape(tn + "::" + m.name).c_str(), json_escape(signature(m)).c_str(), json_escape(tn).c_str());
     methods_++;
 }
 
-void ScriptWriter::begin_typeinfo() {
-    fputs("\n  ],\n  \"TypeInfoPointers\": [", f_);
-    in_typeinfo_ = true;
+void ScriptWriter::section(const char *name) {
+    fprintf(f_, "\n  ],\n  \"%s\": [", name);
+    in_section_ = 0;
 }
 
 void ScriptWriter::typeinfo(uint64_t address, const std::string &dotnet_type) {
-    std::string ident;
-    for (char ch : dotnet_type) ident += ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) ? ch : '_';
-    fprintf(f_, "%s\n    {\n      \"Address\": %" PRIu64 ",\n      \"Name\": \"%s_TypeInfo\",\n      \"Type\": \"Il2CppClass*\",\n"
-                "      \"DotNetType\": \"%s\"\n    }", typeinfos_ ? "," : "", address, ident.c_str(),
-            json_escape(dotnet_type).c_str());
+    sep();
+    fprintf(f_, "\n    {\n      \"Address\": %" PRIu64 ",\n      \"Name\": \"%s_TypeInfo\",\n      \"Type\": \"Il2CppClass*\",\n"
+                "      \"DotNetType\": \"%s\"\n    }", address, c_ident(dotnet_type).c_str(), json_escape(dotnet_type).c_str());
     typeinfos_++;
 }
 
+void ScriptWriter::string(uint64_t address, const std::string &value) {
+    sep();
+    fprintf(f_, "\n    {\n      \"Address\": %" PRIu64 ",\n      \"Value\": \"%s\"\n    }", address, json_escape(value).c_str());
+    strings_++;
+}
+
+void ScriptWriter::metadata_method(uint64_t address, const std::string &name, uint64_t method_rva) {
+    sep();
+    fprintf(f_, "\n    {\n      \"Address\": %" PRIu64 ",\n      \"Name\": \"%s\"", address, json_escape(name).c_str());
+    if (method_rva != kNoAddr) fprintf(f_, ",\n      \"MethodAddress\": %" PRIu64, method_rva);
+    fputs("\n    }", f_);
+    mmethods_++;
+}
+
 void ScriptWriter::end(const std::string &extra) {
-    if (!in_typeinfo_) begin_typeinfo();
-    fprintf(f_, "\n  ],\n  \"TotalMethods\": %" PRIu64 ",\n  \"TotalTypeInfoPointers\": %" PRIu64 "%s%s\n}\n", methods_,
-            typeinfos_, extra.empty() ? "" : ",\n  ", extra.c_str());
+    fprintf(f_, "\n  ],\n  \"TotalMethods\": %" PRIu64 ",\n  \"TotalTypeInfoPointers\": %" PRIu64
+                ",\n  \"TotalStrings\": %" PRIu64 ",\n  \"TotalMetadataMethods\": %" PRIu64 "%s%s\n}\n",
+            methods_, typeinfos_, strings_, mmethods_, extra.empty() ? "" : ",\n  ", extra.c_str());
+}
+
+std::string c_ident(const std::string &s) {
+    std::string o;
+    for (char ch : s) o += ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') ? ch : '_';
+    if (o.empty() || (o[0] >= '0' && o[0] <= '9')) o = "_" + o;
+    return o;
+}
+
+void write_header_start(FILE *f) {
+    fputs("// Struct layouts from the running game (zygisk-il2cppdumper-menu).\n"
+          "// Offsets are what the runtime reported; gaps are padding, overlapping fields are listed as comments.\n"
+          "#include <stdint.h>\n\n", f);
+}
+
+void write_struct(FILE *f, const HStruct &s) {
+    std::vector<const HField *> fs;
+    for (const auto &x : s.fields) fs.push_back(&x);
+    std::stable_sort(fs.begin(), fs.end(), [](const HField *a, const HField *b) { return a->offset < b->offset; });
+    fprintf(f, "// %s\nstruct %s {\n", s.comment.c_str(), s.cname.c_str());
+    uint64_t cur = 0;
+    for (const HField *x : fs) {
+        if (x->offset < cur) {
+            fprintf(f, "    // overlaps: %s %s; // 0x%" PRIx64 " %s\n", x->ctype.c_str(), x->name.c_str(), x->offset, x->comment.c_str());
+            continue;
+        }
+        if (x->offset > cur) fprintf(f, "    uint8_t _pad_%" PRIx64 "[0x%" PRIx64 "];\n", cur, x->offset - cur);
+        if (x->array_len) fprintf(f, "    %s %s[0x%" PRIx64 "]; // 0x%" PRIx64 " %s\n", x->ctype.c_str(), x->name.c_str(), x->array_len, x->offset, x->comment.c_str());
+        else fprintf(f, "    %s %s; // 0x%" PRIx64 " %s\n", x->ctype.c_str(), x->name.c_str(), x->offset, x->comment.c_str());
+        cur = x->offset + x->size;
+    }
+    if (s.size > cur) fprintf(f, "    uint8_t _pad_%" PRIx64 "[0x%" PRIx64 "];\n", cur, s.size - cur);
+    fputs("};\n\n", f);
 }
 
 }  // namespace dw

@@ -17,6 +17,11 @@ struct Config {
     int delay = 20;                      // seconds after the il2cpp VM is ready before the automatic dump
     bool script = true;                  // write script.json
     bool typeinfo = true;                // scan TypeInfo slots into script.json
+    bool strings = true;                 // string literal + MethodInfo slots into script.json
+    bool header = true;                  // il2cpp_structs.h (struct layouts)
+    bool metadata = true;                // decrypted global-metadata.dat from memory
+    bool lib_image = true;               // libil2cpp image from memory
+    bool unity_version = true;           // read Application.unityVersion
     int wait_lib = 60;                   // seconds to wait for the il2cpp library to load
     std::string lib = "libil2cpp.so";
     std::string out_dir = "/storage/emulated/0/Download/dumps-zygisk";

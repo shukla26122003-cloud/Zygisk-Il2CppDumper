@@ -34,7 +34,7 @@ jobs:
       run: |
         cd out/magisk_module_release
         ls -R
-        for f in module.prop customize.sh action.sh uninstall.sh webroot/index.html zygisk/arm64-v8a.so zygisk/armeabi-v7a.so; do
+        for f in module.prop customize.sh action.sh uninstall.sh webroot/index.html tools/ida_script.py tools/ghidra_script.py tools/README.txt zygisk/arm64-v8a.so zygisk/armeabi-v7a.so; do
           test -s "$f" || { echo "missing $f"; exit 1; }
         done
         # the companion entry must be exported, or Zygisk never starts the root side

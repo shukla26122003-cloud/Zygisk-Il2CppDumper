@@ -45,6 +45,11 @@
   <div class="row"><span class="grow">Delay after start (seconds)</span><input type="number" id="delay" min="0" max="3600" style="width:90px"></div>
   <div class="row"><span class="grow">Write script.json</span><input type="checkbox" id="script"></div>
   <div class="row"><span class="grow">TypeInfo addresses in script.json</span><input type="checkbox" id="typeinfo"></div>
+  <div class="row"><span class="grow">String literals + MethodInfo slots in script.json</span><input type="checkbox" id="strings"></div>
+  <div class="row"><span class="grow">Struct header (il2cpp_structs.h)</span><input type="checkbox" id="header"></div>
+  <div class="row"><span class="grow">Decrypted global-metadata.dat from memory</span><input type="checkbox" id="metadata"></div>
+  <div class="row"><span class="grow">libil2cpp image from memory (big file)</span><input type="checkbox" id="lib_image"></div>
+  <div class="row"><span class="grow">Read Unity version</span><input type="checkbox" id="unity_version"></div>
   <div class="row"><span class="grow">Library name</span><input type="text" id="lib" style="width:150px"></div>
   <div class="row"><span class="grow">Output folder<br><input type="text" id="out_dir"></span></div>
   <div class="row"><button id="saveBtn">Save settings</button></div>
@@ -67,6 +72,7 @@
 const ROOT = '/data/adb/il2cppdumper';
 const CONF = ROOT + '/config.conf';
 const PKG_RE = /^[A-Za-z][A-Za-z0-9_.]*$/;
+const BOOL_KEYS = ['auto_dump', 'script', 'typeinfo', 'strings', 'header', 'metadata', 'lib_image', 'unity_version'];
 let cfg = { packages: [] };
 
 // KernelSU / APatch / MMRL WebUI bridge: ksu.exec(cmd, optionsJson, callbackName) -> callback(errno, stdout, stderr)
@@ -86,7 +92,8 @@ function toast(msg) {
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
 function parseConf(text) {
-  const c = { packages: [], auto_dump: '1', delay: '20', script: '1', typeinfo: '1', wait_lib: '60', lib: 'libil2cpp.so',
+  const c = { packages: [], auto_dump: '1', delay: '20', script: '1', typeinfo: '1', strings: '1', header: '1', metadata: '1',
+              lib_image: '1', unity_version: '1', wait_lib: '60', lib: 'libil2cpp.so',
               out_dir: '/storage/emulated/0/Download/dumps-zygisk' };
   for (const line of text.split('\n')) {
     const i = line.indexOf('='); if (i < 0 || line.startsWith('#')) continue;
@@ -97,7 +104,8 @@ function parseConf(text) {
 }
 function confText(c) {
   let s = c.packages.map(p => 'package=' + p).join('\n') + '\n';
-  for (const k of ['auto_dump', 'delay', 'script', 'typeinfo', 'wait_lib', 'lib', 'out_dir']) s += k + '=' + c[k] + '\n';
+  for (const k of ['auto_dump', 'delay', 'script', 'typeinfo', 'strings', 'header', 'metadata', 'lib_image', 'unity_version',
+                   'wait_lib', 'lib', 'out_dir']) s += k + '=' + c[k] + '\n';
   return s;
 }
 async function writeConf() {
@@ -109,10 +117,8 @@ async function writeConf() {
 async function loadConf() {
   const r = await exec(`cat ${CONF} 2>/dev/null`);
   cfg = parseConf(r.out);
-  document.getElementById('auto_dump').checked = cfg.auto_dump === '1';
   document.getElementById('delay').value = cfg.delay;
-  document.getElementById('script').checked = cfg.script === '1';
-  document.getElementById('typeinfo').checked = cfg.typeinfo === '1';
+  for (const k of BOOL_KEYS) document.getElementById(k).checked = cfg[k] === '1';
   document.getElementById('lib').value = cfg.lib;
   document.getElementById('out_dir').value = cfg.out_dir;
 }
@@ -209,10 +215,8 @@ document.getElementById('saveBtn').onclick = async () => {
   if (!(d >= 0 && d <= 3600)) { toast('Delay must be 0..3600'); return; }
   if (!/^[A-Za-z0-9_.+-]+$/.test(lib)) { toast('Library name: file name only'); return; }
   if (!/^\/[A-Za-z0-9_.\/ -]+$/.test(out) || out.includes('..')) { toast('Output folder: absolute path'); return; }
-  cfg.auto_dump = document.getElementById('auto_dump').checked ? '1' : '0';
+  for (const k of BOOL_KEYS) cfg[k] = document.getElementById(k).checked ? '1' : '0';
   cfg.delay = String(d);
-  cfg.script = document.getElementById('script').checked ? '1' : '0';
-  cfg.typeinfo = document.getElementById('typeinfo').checked ? '1' : '0';
   cfg.lib = lib; cfg.out_dir = out;
   if (await writeConf()) toast('Saved. Applies on the next game start.');
 };
